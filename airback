@@ -5,17 +5,15 @@
 # 20200710 Jens Heine <binbash@gmx.net>
 #          Dennis Brossat <dennis.brossat@email.de>
 #          Benjamin Heine <benjaminheine@gmx.net>
-# 20250106 Jens Heine: -k option to clean hanging curlftpfs process
+# 20250106 Jens Heine: -k option to clean hanging mount process
+# 20261231 jens heine: ki updates
 #
 # airback - backup your mobile device over wifi
 #
-#set -e
-#set -x
 
 #
 # VARIABLES
 #
-# Base directory for airback
 VERSION="20260128"
 AIRBACK_ROOT_DIR="$HOME/airback"
 AIRBACK_CONFIG_FILE="${AIRBACK_ROOT_DIR}/airback.conf"
@@ -25,9 +23,8 @@ USE_LOGFILE="1"
 RUN_AS_DAEMON_OVERRIDE="0"
 REMOTE_IS_ALREADY_MOUNTED="0"
 VERBOSITY=""
-#RSYNC_CMD="nice -n 20 rsync -rultR --chmod=774"
-RSYNC_CMD='nice -n 20 rsync -rultR --chmod=774 --exclude .thumbnails --exclude .trash --exclude .trashed-* '
-NMAP_CMD="nice -n 20 nmap "
+RSYNC_CMD=(nice -n 20 rsync -rultR --chmod=774 --exclude=.thumbnails --exclude=.trash '--exclude=.trashed-*')
+NMAP_CMD=(nice -n 20 nmap)
 USAGE_INFO_TEXT="
 
     airback by Jens Heine <binbash@gmx.net> 2020
@@ -44,15 +41,15 @@ OPTIONS
     -d              : Show debug infos, be verbose
     -D              : Run as daemon even if deactivated in config file
     -h              : Show usage information
-    -k              : Kill hanging curlftpfs and force umount of mountpoint
+    -k              : Kill hanging sshfs and force umount of mountpoint
     -l [LOGFILE]    : Use LOGFILE as logfile (to use with multiple mobiles)
     -n              : Do not use logfile
-    -S [VARIABLE]   : set VARIABLE to set in config file (use together with -V)
+    -S [VARIABLE]   : Set VARIABLE in config file (use together with -V)
     -t              : Tail airback logfile
-    -u [CONFIGFILE] : Use CONFIGFILE as airback configuration. Use this option 
+    -u [CONFIGFILE] : Use CONFIGFILE as airback configuration. Use this option
                       to run airback with multiple mobiles.
-    -V [VALUE]      : set VALUE to set variable to value in config file (use 
-                      together with -S)
+    -V [VALUE]      : Set VALUE for variable in config file (use together
+                      with -S)
     -v              : Show program version
 
 EXAMPLES
@@ -73,46 +70,47 @@ EXAMPLES
 ~$ airback -S BACKUP_INTERVAL_SEC -V 30
 
 6) Create a new configfile for another mobile:
-~$ airback -u ~/airback/airback2.conf -l ~/airback/airback2.log -C	
+~$ airback -u ~/airback/airback2.conf -l ~/airback/airback2.log -C
 
-6) Run airback with a custom config- and logfile.
+7) Run airback with a custom config- and logfile.
    Use one instance of airback for each of your mobiles:
 ~$ airback -u ~/airback/airback_mobile2.conf -l ~/airback/airback_mobile2.log
 ~$ airback -u ~/airback/airback_mobile3.conf -l ~/airback/airback_mobile3.log
 
-PREREQUESITES
+PREREQUISITES
 
-To enable ssh access to your android handy from another device you have 
+To enable ssh access to your android handy from another device you have
 to follow these steps:
 
 Dependencies
 
-First install this tools on your client system (PC):
+First install these tools on your client system (PC):
 
+    rsync
     nmap
     fusermount
     sshfs
     nice
 
-Then install a ssh server on your mobile. I recommend using termux .
+Then install a ssh server on your mobile. I recommend using termux.
 To install and grant access to the android filesystem follow these steps:
 
-    Install termux on the mobile an start a session.
+    Install termux on the mobile and start a session.
 
-    Update termux: 
+    Update termux:
     ~ $ pkg upgrade
 
-    Install ssh: 
+    Install ssh:
     ~ $ pkg install openssh
 
     And set a password:
     ~ $ passwd
 
-    Grant filesystem access to termux: 
+    Grant filesystem access to termux:
     ~ $ termux-setup-storage
 
     Connect from your PC to the mobile with ssh.
-    If you do not want to type the password everytime, I recommend to enable 
+    If you do not want to type the password everytime, I recommend to enable
     ssh key authentication (i.e. ssh-copy-id)
 
 Please send feedback Good luck, Jens
@@ -148,10 +146,17 @@ BACKUP_INTERVAL_SEC="600"
 SLEEP_TIME_TO_WAIT_FOR_MOBILE_FLUSH="1"
 '
 
-
 #
 # FUNCTIONS
 #
+
+function writeLogStream() {
+	if [ "${USE_LOGFILE}" -eq 1 ]; then
+		tee -a "${LOGFILE}"
+	else
+		cat
+	fi
+}
 
 function cleanUpAndExit() {
 	echo
@@ -164,105 +169,85 @@ function cleanUpAndExit() {
 trap cleanUpAndExit SIGINT
 
 function logInfo() {
-	echo "INFO  - `date "+%Y%m%d %H:%M:%S"` : ${1}" | ( [ "${USE_LOGFILE}" -eq 1 ] && tee -a ${LOGFILE} || cat ) 
+	echo "INFO  - $(date "+%Y%m%d %H:%M:%S") : ${1}" | writeLogStream
 }
 
 function logDebug() {
 	[ "${DEBUG}" -eq 0 ] && return
-	echo "DEBUG - `date "+%Y%m%d %H:%M:%S"` : ${1}" | ( [ "${USE_LOGFILE}" -eq 1 ] && tee -a ${LOGFILE} || cat ) 
+	echo "DEBUG - $(date "+%Y%m%d %H:%M:%S") : ${1}" | writeLogStream
 }
 
 # Args: IP PORT
-checkForRunningPortServer() {
+function checkForRunningPortServer() {
 	logDebug "Checking for mobile..."
-	[ "$1" -a "$2" ] || {
+	[ -n "${1}" ] && [ -n "${2}" ] || {
 		logInfo "Host or port missing."
 		exit 1
 	}
-	${NMAP_CMD} ${1} -p ${2} | grep "open" >/dev/null 2>&1
-	RET_VAL=$?
-	[ "${RET_VAL}" -eq 0 ] && {
-		logDebug "Mobile "$1" port "$2" found."
+	if "${NMAP_CMD[@]}" "${1}" -p "${2}" 2>/dev/null | grep -Eq "^${2}/tcp[[:space:]]+open"; then
+		logDebug "Mobile ${1} port ${2} found."
 		return 0
-	}
-	logDebug "Mobile "$1" port "$2" not found."
+	fi
+	logDebug "Mobile ${1} port ${2} not found."
 	return 1
 }
 
 function checkLocalMobileMountpointBase() {
-	[ -d ${LOCAL_MOBILE_MOUNTPOINT_BASE} ] || {
-        	logDebug "Local mobile mountpoint base folder not found: ${LOCAL_MOBILE_MOUNTPOINT_BASE}"
-	        mkdir -p ${LOCAL_MOBILE_MOUNTPOINT_BASE} >/dev/null 2>&1
-	        RET_VAL=$?
-	        [ $RET_VAL -ne 0 ] && {
-        	        logInfo "Error creating local mobile mountpoint base folder."
-                	exit 1
-	        }
-	        logInfo "Local local mobile mountpoint base folder ${LOCAL_MOBILE_MOUNTPOINT_BASE} created."
+	[ -d "${LOCAL_MOBILE_MOUNTPOINT_BASE}" ] || {
+		logDebug "Local mobile mountpoint base folder not found: ${LOCAL_MOBILE_MOUNTPOINT_BASE}"
+		mkdir -p "${LOCAL_MOBILE_MOUNTPOINT_BASE}" >/dev/null 2>&1 || {
+			logInfo "Error creating local mobile mountpoint base folder."
+			exit 1
+		}
+		logInfo "Local mobile mountpoint base folder ${LOCAL_MOBILE_MOUNTPOINT_BASE} created."
 	}
 }
 
 function checkLocalBackupTargetBaseDir() {
-	[ -d ${LOCAL_BACKUP_TARGET_BASE_DIR} ] || {
-	        logDebug "Local backup target base folder not found: ${LOCAL_BACKUP_TARGET_BASE_DIR}"
-	        mkdir -p ${LOCAL_BACKUP_TARGET_BASE_DIR} >/dev/null 2>&1
-	        RET_VAL=$?
-	        [ $RET_VAL -ne 0 ] && {
-	                logInfo "Error creating local backup target base folder ${LOCAL_BACKUP_TARGET_BASE_DIR}."
-	                exit 1
-	        }
-	        logInfo "Local backup target base folder ${LOCAL_BACKUP_TARGET_BASE_DIR} created."
+	[ -d "${LOCAL_BACKUP_TARGET_BASE_DIR}" ] || {
+		logDebug "Local backup target base folder not found: ${LOCAL_BACKUP_TARGET_BASE_DIR}"
+		mkdir -p "${LOCAL_BACKUP_TARGET_BASE_DIR}" >/dev/null 2>&1 || {
+			logInfo "Error creating local backup target base folder ${LOCAL_BACKUP_TARGET_BASE_DIR}."
+			exit 1
+		}
+		logInfo "Local backup target base folder ${LOCAL_BACKUP_TARGET_BASE_DIR} created."
 	}
 }
 
 function unmountMobile() {
 	logDebug "Trying to unmount mobile."
-	df -h|grep ${LOCAL_MOBILE_MOUNTPOINT_BASE} 2>&1 >/dev/null
-	REMOTE_IS_ALREADY_MOUNTED=$?
-	if [ "$REMOTE_IS_ALREADY_MOUNTED" -eq 0 ];then
+	if mountpoint -q "${LOCAL_MOBILE_MOUNTPOINT_BASE}"; then
 		logDebug "Unmounting mobile..."
-		sleep ${SLEEP_TIME_TO_WAIT_FOR_MOBILE_FLUSH}
-		fusermount -z -u ${LOCAL_MOBILE_MOUNTPOINT_BASE} 2>&1 | ( [ "${USE_LOGFILE}" -eq 1 ] && tee -a ${LOGFILE} || cat ) 
+		sleep "${SLEEP_TIME_TO_WAIT_FOR_MOBILE_FLUSH}"
+		fusermount -z -u "${LOCAL_MOBILE_MOUNTPOINT_BASE}" 2>&1 | writeLogStream
+		return "${PIPESTATUS[0]}"
 	else
 		logDebug "Mobile is not mounted."
-		return
-	fi
-}
-
-
-# 20251020 deprecated because cursftps is no longer available
-function mountMobileWithCurl() {
-	logDebug "Trying to mount mobile."
-	df -h|grep ${LOCAL_MOBILE_MOUNTPOINT_BASE} 2>&1 >/dev/null
-	REMOTE_IS_ALREADY_MOUNTED=$?
-	if [ "$REMOTE_IS_ALREADY_MOUNTED" != 0 ];then
-		curlftpfs ${VERBOSITY} -r -o ssl,no_verify_hostname,no_verify_peer,user=${MOBILE_USER}:${MOBILE_USER_PASS} ftps://${MOBILE_HOST}:${MOBILE_PORT}/ ${LOCAL_MOBILE_MOUNTPOINT_BASE} 2>&1 | ( [ "${USE_LOGFILE}" -eq 1 ] && tee -a ${LOGFILE} || cat ) 
-		RET_VAL=$?
-		[ "$RET_VAL" -ne 0 ] && {
-			logDebug "Mobile could not be mounted."
-			return 1
-		}
-		logDebug "Mobile mounted."
-		return 0
-	else
-		logDebug "Mobile is already mounted."
 		return 0
 	fi
 }
 
 function mountMobile() {
 	logDebug "Trying to mount mobile with sshfs..."
-	df -h|grep ${LOCAL_MOBILE_MOUNTPOINT_BASE} 2>&1 >/dev/null
-	REMOTE_IS_ALREADY_MOUNTED=$?
-	if [ "$REMOTE_IS_ALREADY_MOUNTED" != 0 ];then
-		#urlftpfs ${VERBOSITY} -r -o ssl,no_verify_hostname,no_verify_peer,user=${MOBILE_USER}:${MOBILE_USER_PASS} ftps://${MOBILE_HOST}:${MOBILE_PORT}/ ${LOCAL_MOBILE_MOUNTPOINT_BASE} 2>&1 | ( [ "${USE_LOGFILE}" -eq 1 ] && tee -a ${LOGFILE} || cat ) 
-        #sshfs ${VERBOSITY} -p ${MOBILE_PORT} ${MOBILE_HOST}: ${LOCAL_MOBILE_MOUNTPOINT_BASE} -o idmap=user -o follow_symlinks -o uid=$(id -u) -o gid=$(id -g) 2>&1 | ( [ "${USE_LOGFILE}" -eq 1 ] && tee -a ${LOGFILE} || cat )
-        sshfs ${VERBOSITY} -p ${MOBILE_PORT} ${MOBILE_HOST}:storage ${LOCAL_MOBILE_MOUNTPOINT_BASE} -o idmap=user -o follow_symlinks -o uid=$(id -u) -o gid=$(id -g) -o ServerAliveInterval=10 -o reconnect -o StrictHostKeyChecking=no 
-		RET_VAL=$?
-		[ "$RET_VAL" -ne 0 ] && {
+	if ! mountpoint -q "${LOCAL_MOBILE_MOUNTPOINT_BASE}"; then
+		local sshfs_opts=(-p "${MOBILE_PORT}" "${MOBILE_HOST}:storage" "${LOCAL_MOBILE_MOUNTPOINT_BASE}"
+			-o idmap=user
+			-o follow_symlinks
+			-o "uid=$(id -u)"
+			-o "gid=$(id -g)"
+			-o ServerAliveInterval=10
+			-o reconnect
+			-o StrictHostKeyChecking=accept-new)
+		if [ -n "${VERBOSITY}" ]; then
+			sshfs "${VERBOSITY}" "${sshfs_opts[@]}" 2>&1 | writeLogStream
+		else
+			sshfs "${sshfs_opts[@]}" 2>&1 | writeLogStream
+		fi
+		local ret_val="${PIPESTATUS[0]}"
+		if [ "${ret_val}" -ne 0 ]; then
 			logDebug "Mobile could not be mounted."
 			return 1
-		}
+		fi
 		logDebug "Mobile mounted."
 		return 0
 	else
@@ -275,15 +260,20 @@ function mountMobile() {
 # Warning: be in the LOCAL_MOBILE_MOUNTPOINT_BASE dir!
 #
 function runRsync() {
-	REMOTE_DIR_TO_BACKUP="${1}"
-	logDebug "Trying to sync folder: ${REMOTE_DIR_TO_BACKUP}"
-	[ ! -d "${REMOTE_DIR_TO_BACKUP}" ] && {
-		logDebug "Remote folder: ${REMOTE_DIR_TO_BACKUP} not found."
+	local remote_dir_to_backup="${1}"
+	logDebug "Trying to sync folder: ${remote_dir_to_backup}"
+	if [ ! -d "${remote_dir_to_backup}" ]; then
+		logDebug "Remote folder: ${remote_dir_to_backup} not found."
 		logDebug "Skipping sync."
-		return
-	}
-	logDebug "Syncing remote folder: ${REMOTE_DIR_TO_BACKUP} to ${LOCAL_BACKUP_TARGET_BASE_DIR}..."
-	${RSYNC_CMD} ${VERBOSITY} ${REMOTE_DIR_TO_BACKUP} ${LOCAL_BACKUP_TARGET_BASE_DIR} 2>&1 | ( [ "${USE_LOGFILE}" -eq 1 ] && tee -a ${LOGFILE} || cat ) 
+		return 0
+	fi
+	logDebug "Syncing remote folder: ${remote_dir_to_backup} to ${LOCAL_BACKUP_TARGET_BASE_DIR}..."
+	if [ -n "${VERBOSITY}" ]; then
+		"${RSYNC_CMD[@]}" "${VERBOSITY}" "${remote_dir_to_backup}" "${LOCAL_BACKUP_TARGET_BASE_DIR}" 2>&1 | writeLogStream
+	else
+		"${RSYNC_CMD[@]}" "${remote_dir_to_backup}" "${LOCAL_BACKUP_TARGET_BASE_DIR}" 2>&1 | writeLogStream
+	fi
+	return "${PIPESTATUS[0]}"
 }
 
 function doBackup() {
@@ -291,45 +281,47 @@ function doBackup() {
 		logInfo "Error: mounting mobile failed."
 		return 1
 	}
-	cd ${LOCAL_MOBILE_MOUNTPOINT_BASE} || {
+	if ! cd "${LOCAL_MOBILE_MOUNTPOINT_BASE}"; then
 		logInfo "Error changing into local mount folder: ${LOCAL_MOBILE_MOUNTPOINT_BASE}"
-		exit 1
-	}
-	[ "${MOBILE_FOLDERS_TO_BACKUP}" ] || {
+		unmountMobile
+		return 1
+	fi
+	if [ -z "${MOBILE_FOLDERS_TO_BACKUP}" ]; then
 		logInfo "Error: There are no folders to backup from the mobile in the config file."
-		exit 1
-	}
+		cd - >/dev/null 2>&1 || true
+		unmountMobile
+		return 1
+	fi
 
-	for FOLDER in ${MOBILE_FOLDERS_TO_BACKUP}; do
-		runRsync "${FOLDER}"
+	local sync_errors=0
+	local folder
+	for folder in ${MOBILE_FOLDERS_TO_BACKUP}; do
+		runRsync "${folder}" || sync_errors=$((sync_errors + 1))
 	done
 
-	cd - 2>&1 >/dev/null
-	logDebug  "Unmounting mobile filesystem..."
-	unmountMobile	
-	RET_VAL=$?
-	[ $RET_VAL -ne 0 ] && {
+	cd - >/dev/null 2>&1 || true
+	logDebug "Unmounting mobile filesystem..."
+	if ! unmountMobile; then
 		logDebug "Error unmounting mobile."
-		return
-	}
+		return 1
+	fi
 	logDebug "Mobile unmounted."
+
+	if [ "${sync_errors}" -ne 0 ]; then
+		logInfo "Warning: ${sync_errors} folder(s) failed during rsync."
+		return 1
+	fi
+	return 0
 }
 
 function createDefaultConfigFile() {
-	[ -d ${AIRBACK_ROOT_DIR} ] || {
+	[ -d "${AIRBACK_ROOT_DIR}" ] || {
 		logDebug "Root folder not found."
 		logInfo "Creating root folder: ${AIRBACK_ROOT_DIR}"
-		mkdir -p ${AIRBACK_ROOT_DIR} 2>&1 | ( [ "${USE_LOGFILE}" -eq 1 ] && tee -a ${LOGFILE} || cat ) 
+		mkdir -p "${AIRBACK_ROOT_DIR}" 2>&1 | writeLogStream
 	}
-#	[ -r ${AIRBACK_CONFIG_FILE} ] && {
-#		logInfo "Found existing configfile: ${AIRBACK_CONFIG_FILE}"
-#		BACKUP_CONFIG_FILE=${AIRBACK_CONFIG_FILE}_`date "+%Y%m%d%H%M%S"`
-#		logInfo "Creating backup file: ${BACKUP_CONFIG_FILE}"
-#		mv ${AIRBACK_CONFIG_FILE} ${BACKUP_CONFIG_FILE} 2>&1 | ( [ "${USE_LOGFILE}" -eq 1 ] && tee -a ${LOGFILE} || cat ) 
-#	}
-#	logInfo "Creating default conf file ${AIRBACK_CONFIG_FILE}"
-	if [ ! -f "${AIRBACK_CONFIG_FILE}" ];then
-		echo "${DEFAULT_CONFIG_FILE}" > ${AIRBACK_CONFIG_FILE}
+	if [ ! -f "${AIRBACK_CONFIG_FILE}" ]; then
+		printf '%s\n' "${DEFAULT_CONFIG_FILE}" > "${AIRBACK_CONFIG_FILE}"
 		logInfo "Default config file created."
 	else
 		logInfo "Create default config file: airback config file already exists."
@@ -337,18 +329,16 @@ function createDefaultConfigFile() {
 }
 
 function checkForCommand() {
-	[ ! "${1}" ] && {
+	[ -n "${1}" ] || {
 		logDebug "Error: no command given to check."
 		return 0
 	}
 	logDebug "Checking if ${1} is installed."
-        which "${1}" >/dev/null 2>&1
-        RET_VAL=$?
-        [ "$RET_VAL" -ne 0 ] && {
-                logInfo "Error: ${1} not found." 
-                logInfo "Please install ${1}. For example: apt-get install ${1}" 
+	if ! command -v "${1}" >/dev/null 2>&1; then
+		logInfo "Error: ${1} not found."
+		logInfo "Please install ${1}. For example: apt-get install ${1}"
 		return 1
-        }
+	fi
 	logDebug "Success: command ${1} is installed."
 	return 0
 }
@@ -357,40 +347,34 @@ function checkForCommand() {
 # check if all needed tools are available
 #
 function checkDependencies() {
-	DEPENDENCY_ERRORS=0
+	local dependency_errors=0
 	logDebug "Checking dependencies..."
 
-	checkForCommand "rsync"
-	let DEPENDENCY_ERRORS=$DEPENDENCY_ERRORS+$?
-	checkForCommand "nice"
-	let DEPENDENCY_ERRORS=$DEPENDENCY_ERRORS+$?
-	checkForCommand "nmap"
-	let DEPENDENCY_ERRORS=$DEPENDENCY_ERRORS+$?
-#	checkForCommand "curlftpfs"
-#	let DEPENDENCY_ERRORS=$DEPENDENCY_ERRORS+$?
-	checkForCommand "sshfs"
-	let DEPENDENCY_ERRORS=$DEPENDENCY_ERRORS+$?
+	local cmd
+	for cmd in rsync nice nmap fusermount sshfs mountpoint; do
+		checkForCommand "${cmd}" || dependency_errors=$((dependency_errors + 1))
+	done
 
-	[ $DEPENDENCY_ERRORS -eq 0 ] && {
+	if [ "${dependency_errors}" -eq 0 ]; then
 		logDebug "Dependency check OK."
 		return 0
-	} 
+	fi
 	logDebug "Dependency check had errors."
 	return 1
 }
 
 function showUsage() {
-	echo "$USAGE_INFO_TEXT"
+	printf '%s\n' "${USAGE_INFO_TEXT}"
 }
 
 function showVersionInfo() {
 	echo
-	echo "airback version: $VERSION"
+	echo "airback version: ${VERSION}"
 	echo
 }
 
 function showConfigFile() {
-	echo 
+	echo
 	echo " Print airback configuration file"
 	echo " Filename: ${AIRBACK_CONFIG_FILE}"
 	echo
@@ -398,133 +382,103 @@ function showConfigFile() {
 		logInfo "Config file does not exist."
 		return 1
 	}
-	cat ${AIRBACK_CONFIG_FILE}
+	cat "${AIRBACK_CONFIG_FILE}"
 }
 
 function setVariableInConfigFile() {
-        [ ! "${1}" ] && {
-                logDebug "Error: Variable name missing."
-                return 1
-        }
-        [ ! "${2}" ] && {
-                logDebug "Error: Value for variable missing."
-                return 0
-#                return 1
-        }
-	grep "${1}" "${AIRBACK_CONFIG_FILE}" >/dev/null 2>&1
-	RET_VAL=$?
-	[ "$RET_VAL" -ne 0 ] && {
-		logDebug "ERROR: Variable ${1} not found in configfile ${AIRBACK_CONFIG_FILE}"
+	local var_name="${1}"
+	local var_value="${2}"
+	[ -n "${var_name}" ] || {
+		logDebug "Error: Variable name missing."
 		return 1
 	}
-	logDebug "Setting new value for variable in config file:"
-	logDebug "Variable : ${1}"
-	logDebug "Value    : ${2}"
-	SED_PARAM="s#${1}=.*#${1}=\"${2}\"#g"
-	logDebug "SED_PARAM=$SED_PARAM"
-	sed -i "$SED_PARAM" ${AIRBACK_CONFIG_FILE} 2>&1 | tee -a ${LOGFILE}
-	RET_VAL=$?
-	if [ "$RET_VAL" -eq 0 ];then
-		logDebug "Variable ${1} set to ${2} in configfile ${AIRBACK_CONFIG_FILE}."
+	[ -n "${var_value}" ] || {
+		logDebug "Error: Value for variable missing."
 		return 0
-	else
-		logInfo "Error setting variable ${1} to ${2} in configfile ${AIRBACK_CONFIG_FILE}." 
+	}
+	if ! grep -q "^${var_name}=" "${AIRBACK_CONFIG_FILE}"; then
+		logDebug "ERROR: Variable ${var_name} not found in configfile ${AIRBACK_CONFIG_FILE}"
 		return 1
 	fi
+	logDebug "Setting new value for variable in config file:"
+	logDebug "Variable : ${var_name}"
+	logDebug "Value    : ${var_value}"
+
+	local escaped_value="${var_value//\\/\\\\}"
+	escaped_value="${escaped_value//&/\\&}"
+	escaped_value="${escaped_value//|/\\|}"
+
+	if sed -i "s|^${var_name}=.*|${var_name}=\"${escaped_value}\"|" "${AIRBACK_CONFIG_FILE}" 2>&1 | writeLogStream; then
+		if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+			logDebug "Variable ${var_name} set to ${var_value} in configfile ${AIRBACK_CONFIG_FILE}."
+			return 0
+		fi
+	fi
+	logInfo "Error setting variable ${var_name} to ${var_value} in configfile ${AIRBACK_CONFIG_FILE}."
+	return 1
 }
 
 function setVariablesInConfigFileFromUserInput() {
-	[ -f ${AIRBACK_CONFIG_FILE} ] || {
+	[ -f "${AIRBACK_CONFIG_FILE}" ] || {
 		logInfo "No config file found. Variables can not be set!"
 		return 1
 	}
-	echo 
+	echo
 	showConfigFile
 	echo
 	echo " Please set the variables for your config file."
 	echo " If you want to leave a variable unchanged, just press enter."
 	echo
-	read -p " Enter the IP of your mobile                               : " U_MOBILE_HOST
-	read -p " Enter the ssh port of the ssh service                     : " U_MOBILE_PORT
+	read -r -p " Enter the IP of your mobile                               : " U_MOBILE_HOST
+	read -r -p " Enter the ssh port of the ssh service                     : " U_MOBILE_PORT
 	echo
-        echo    " Enter mobile folders to be backed up. Leave empty for"
-        read -p	"  default values (pictures, videos, dcim, ...)         : " U_MOBILE_FOLDERS_TO_BACKUP
-	echo    " Enter the local path where your mobile filesystem"
-        read -p "  will be mounted to (it will be created if needed)        : " U_LOCAL_MOBILE_MOUNTPOINT_BASE
-	echo    " Enter the local path where the files from your mobile"
-        read -p "  will be written to (it will be created if needed)        : " U_LOCAL_BACKUP_TARGET_BASE_DIR
-	echo    " Should airback run in deamon mode? (0 or 1 default is 1)"
-	echo    "  If set to 1 airback will periodically check if your"
-        read -p "  mobile is reachable in the network                       : " U_RUN_AS_DAEMON
-	read -p " Set interval in s to search for your mobile (default 30)  : " U_SEARCH_MOBILE_INTERVAL_SEC
-	read -p " Set backup interval in s  (default 600)                   : " U_BACKUP_INTERVAL_SEC
+	echo       " Enter mobile folders to be backed up. Leave empty for"
+	read -r -p "  default values (pictures, videos, dcim, ...)             : " U_MOBILE_FOLDERS_TO_BACKUP
+	echo       " Enter the local path where your mobile filesystem"
+	read -r -p "  will be mounted to (it will be created if needed)        : " U_LOCAL_MOBILE_MOUNTPOINT_BASE
+	echo       " Enter the local path where the files from your mobile"
+	read -r -p "  will be written to (it will be created if needed)        : " U_LOCAL_BACKUP_TARGET_BASE_DIR
+	echo       " Should airback run in daemon mode? (0 or 1, default is 1)"
+	echo       "  If set to 1 airback will periodically check if your"
+	read -r -p "  mobile is reachable in the network                       : " U_RUN_AS_DAEMON
+	read -r -p " Set interval in s to search for your mobile (default 5)   : " U_SEARCH_MOBILE_INTERVAL_SEC
+	read -r -p " Set backup interval in s (default 600)                    : " U_BACKUP_INTERVAL_SEC
 	echo
-	# set default values
-#	U_RUN_AS_DAEMON=${U_RUN_AS_DAEMON:-1}
-#	U_SEARCH_MOBILE_INTERVAL_SEC=${U_SEARCH_MOBILE_INTERVAL_SEC:-30}
-#	U_BACKUP_INTERVAL_SEC=${U_BACKUP_INTERVAL_SEC:-600}
-	logDebug "U_MOBILE_HOST                  : $U_MOBILE_HOST"
-	logDebug "U_MOBILE_PORT                  : $U_MOBILE_PORT"
-#	logDebug "U_MOBILE_USER                  : $U_MOBILE_USER"
-#	logDebug "U_MOBILE_USER_PASS             : $U_MOBILE_USER_PASS"
-	logDebug "U_MOBILE_FOLDERS_TO_BACKUP     : $U_MOBILE_FOLDERS_TO_BACKUP"
-	logDebug "U_LOCAL_MOBILE_MOUNTPOINT_BASE : $U_LOCAL_MOBILE_MOUNTPOINT_BASE"
-	logDebug "U_LOCAL_BACKUP_TARGET_BASE_DIR : $U_LOCAL_BACKUP_TARGET_BASE_DIR"
-	logDebug "U_RUN_AS_DAEMON                : $U_RUN_AS_DAEMON"
-	logDebug "U_SEARCH_MOBILE_INTERVAL_SEC   : $U_SEARCH_MOBILE_INTERVAL_SEC"
-	logDebug "U_BACKUP_INTERVAL_SEC          : $U_BACKUP_INTERVAL_SEC"
-#	[ ! "$U_MOBILE_HOST" -o ! "$U_MOBILE_PORT" -o ! "$U_MOBILE_USER" \
-# 	  -o ! "$U_MOBILE_USER_PASS" -o ! "$U_LOCAL_MOBILE_MOUNTPOINT_BASE" \
-#	  -o ! "$U_LOCAL_BACKUP_TARGET_BASE_DIR" -o ! "$U_RUN_AS_DAEMON" \
-#	  -o ! "$U_SEARCH_MOBILE_INTERVAL_SEC" \
-#	  -o ! "$U_BACKUP_INTERVAL_SEC" ] && {
-#		logInfo "Error: Variables must not be empty." 
-#		return 1
-#	}
+	logDebug "U_MOBILE_HOST                  : ${U_MOBILE_HOST}"
+	logDebug "U_MOBILE_PORT                  : ${U_MOBILE_PORT}"
+	logDebug "U_MOBILE_FOLDERS_TO_BACKUP     : ${U_MOBILE_FOLDERS_TO_BACKUP}"
+	logDebug "U_LOCAL_MOBILE_MOUNTPOINT_BASE : ${U_LOCAL_MOBILE_MOUNTPOINT_BASE}"
+	logDebug "U_LOCAL_BACKUP_TARGET_BASE_DIR : ${U_LOCAL_BACKUP_TARGET_BASE_DIR}"
+	logDebug "U_RUN_AS_DAEMON                : ${U_RUN_AS_DAEMON}"
+	logDebug "U_SEARCH_MOBILE_INTERVAL_SEC   : ${U_SEARCH_MOBILE_INTERVAL_SEC}"
+	logDebug "U_BACKUP_INTERVAL_SEC          : ${U_BACKUP_INTERVAL_SEC}"
+
 	logDebug "Setting variables in config file..."
-	CONFIG_FILE_ERRORS=0
-	setVariableInConfigFile "MOBILE_HOST" "${U_MOBILE_HOST}"
-        let CONFIG_FILE_ERRORS=$CONFIG_FILE_ERRORS+$?
-	setVariableInConfigFile "MOBILE_PORT" "${U_MOBILE_PORT}"
-        let CONFIG_FILE_ERRORS=$CONFIG_FILE_ERRORS+$?
-#	setVariableInConfigFile "MOBILE_USER" "${U_MOBILE_USER}"
-#        let CONFIG_FILE_ERRORS=$CONFIG_FILE_ERRORS+$?
-#	setVariableInConfigFile "MOBILE_USER_PASS" "${U_MOBILE_USER_PASS}"
-#        let CONFIG_FILE_ERRORS=$CONFIG_FILE_ERRORS+$?
-	setVariableInConfigFile "MOBILE_FOLDERS_TO_BACKUP" "${U_MOBILE_FOLDERS_TO_BACKUP}"
-        let CONFIG_FILE_ERRORS=$CONFIG_FILE_ERRORS+$?
-	setVariableInConfigFile "LOCAL_MOBILE_MOUNTPOINT_BASE" "${U_LOCAL_MOBILE_MOUNTPOINT_BASE}"
-        let CONFIG_FILE_ERRORS=$CONFIG_FILE_ERRORS+$?
-	setVariableInConfigFile "LOCAL_BACKUP_TARGET_BASE_DIR" "${U_LOCAL_BACKUP_TARGET_BASE_DIR}"
-        let CONFIG_FILE_ERRORS=$CONFIG_FILE_ERRORS+$?
-	setVariableInConfigFile "RUN_AS_DAEMON" "${U_RUN_AS_DAEMON}"
-        let CONFIG_FILE_ERRORS=$CONFIG_FILE_ERRORS+$?
-	setVariableInConfigFile "SEARCH_MOBILE_INTERVAL_SEC" "${U_SEARCH_MOBILE_INTERVAL_SEC}"
-        let CONFIG_FILE_ERRORS=$CONFIG_FILE_ERRORS+$?
-	setVariableInConfigFile "BACKUP_INTERVAL_SEC" "${U_BACKUP_INTERVAL_SEC}"
-        let CONFIG_FILE_ERRORS=$CONFIG_FILE_ERRORS+$?
-	[ $CONFIG_FILE_ERRORS -eq 0 ] && {
+	local config_file_errors=0
+	setVariableInConfigFile "MOBILE_HOST" "${U_MOBILE_HOST}" || config_file_errors=$((config_file_errors + 1))
+	setVariableInConfigFile "MOBILE_PORT" "${U_MOBILE_PORT}" || config_file_errors=$((config_file_errors + 1))
+	setVariableInConfigFile "MOBILE_FOLDERS_TO_BACKUP" "${U_MOBILE_FOLDERS_TO_BACKUP}" || config_file_errors=$((config_file_errors + 1))
+	setVariableInConfigFile "LOCAL_MOBILE_MOUNTPOINT_BASE" "${U_LOCAL_MOBILE_MOUNTPOINT_BASE}" || config_file_errors=$((config_file_errors + 1))
+	setVariableInConfigFile "LOCAL_BACKUP_TARGET_BASE_DIR" "${U_LOCAL_BACKUP_TARGET_BASE_DIR}" || config_file_errors=$((config_file_errors + 1))
+	setVariableInConfigFile "RUN_AS_DAEMON" "${U_RUN_AS_DAEMON}" || config_file_errors=$((config_file_errors + 1))
+	setVariableInConfigFile "SEARCH_MOBILE_INTERVAL_SEC" "${U_SEARCH_MOBILE_INTERVAL_SEC}" || config_file_errors=$((config_file_errors + 1))
+	setVariableInConfigFile "BACKUP_INTERVAL_SEC" "${U_BACKUP_INTERVAL_SEC}" || config_file_errors=$((config_file_errors + 1))
+
+	if [ "${config_file_errors}" -eq 0 ]; then
 		logDebug "Setting variables done."
 		return 0
-        }
-	logDebug "Setting variables done with errors." 
-	logDebug "Please check config file manually." 
+	fi
+	logDebug "Setting variables done with errors."
+	logDebug "Please check config file manually."
 	return 1
 }
 
-
 function kill_hanging_mount() {
-    echo "Trying to kill curlftpfs process(es)..."
-    #sudo /usr/bin/pkill curlftpfs
-    #echo "Waiting 3 secs..."
-    PID_OF_CURL=`pidof curlftpfs`
-    [ ! -z "$PID_OF_CURL" ] && kill -9 $PID_OF_CURL
-    #sleep 3
-    echo "Unmounting sftpfs mountpoint..."
-    #sudo /usr/bin/umount --force $LOCAL_MOBILE_MOUNTPOINT_BASE
-    fusermount -u $LOCAL_MOBILE_MOUNTPOINT_BASE
+	echo "Trying to kill hanging sshfs process(es) for ${LOCAL_MOBILE_MOUNTPOINT_BASE}..."
+	pkill -9 -f "sshfs.*${LOCAL_MOBILE_MOUNTPOINT_BASE}" 2>/dev/null || true
+	echo "Lazy-unmounting sshfs mountpoint..."
+	fusermount -z -u "${LOCAL_MOBILE_MOUNTPOINT_BASE}" 2>/dev/null || true
 }
-
 
 ###################################################################################################
 #
@@ -532,53 +486,37 @@ function kill_hanging_mount() {
 #
 ###################################################################################################
 
-#
-# Evaluate arguments
-#
 ACTION=""
-while getopts "kl:u:cCdDhnqS:tvV:" options;do
-	case "$options" in
+while getopts "kl:u:cCdDhnqS:tvV:" options; do
+	case "${options}" in
 		l) LOGFILE="${OPTARG}"
-		   logDebug "Using custom log file: ${LOGFILE}"
 		   ;;
 		u) AIRBACK_CONFIG_FILE="${OPTARG}"
-		   logDebug "Using custom config file: ${AIRBACK_CONFIG_FILE}"
 		   ;;
-		c) showConfigFile
-		   echo
-		   exit 0
+		c) ACTION="SHOW_CONFIG"
 		   ;;
 		C) ACTION="CREATE_CONFIGFILE"
 		   ;;
-		d) logDebug "Debug mode enabled."
-		   DEBUG=1
+		d) DEBUG=1
 		   VERBOSITY="-v"
 		   ;;
-		D) logDebug "Run as daemon override enabled."
-		   RUN_AS_DAEMON_OVERRIDE=1
+		D) RUN_AS_DAEMON_OVERRIDE=1
 		   ;;
-		h) showUsage
-		   exit 0
+		h) ACTION="SHOW_USAGE"
 		   ;;
-		k) # Load config file and try to free mountpoint
-           . ${AIRBACK_CONFIG_FILE}
-           kill_hanging_mount
-		   echo
-		   exit 0
+		k) ACTION="KILL_MOUNT"
 		   ;;
-		n) logDebug "Use logfile disabled."
-		   USE_LOGFILE=0
+		n) USE_LOGFILE=0
 		   ;;
 		S) ACTION="SET_VARIABLE_IN_CONFIG"
-		   VAR_NAME=${OPTARG}
+		   VAR_NAME="${OPTARG}"
 		   ;;
 		t) ACTION="TAIL_LOGFILE"
 		   ;;
 		V) ACTION="SET_VARIABLE_IN_CONFIG"
-		   VAR_VALUE=${OPTARG}
+		   VAR_VALUE="${OPTARG}"
 		   ;;
-		v) showVersionInfo
-		   exit 0
+		v) ACTION="SHOW_VERSION"
 		   ;;
 		*) showUsage
 		   exit 0
@@ -586,82 +524,105 @@ while getopts "kl:u:cCdDhnqS:tvV:" options;do
 	esac
 done
 
-#
-# Process actions
-#
-if [ "$ACTION" = "SET_VARIABLE_IN_CONFIG" ];then
-	echo
-	logDebug "Set variable in config file"
-	[ ! "$VAR_NAME" -o ! "$VAR_VALUE" ] && {
-		echo "Error: Variable name or value missing." 
-		echo
-		echo "Try -h for help."
-		echo
-		exit 1
-	}
-	setVariableInConfigFile "${VAR_NAME}" "${VAR_VALUE}"
-	RET_VAL=$?
-	[ "$RET_VAL" -ne 0 ] && {
-		echo "Error setting ${VAR_NAME} set to ${VAR_VALUE}." 
-		echo
-		exit 1
-	}
-	echo "Variable ${VAR_NAME} set to ${VAR_VALUE}"
-	echo
-	exit 0
-fi
+logDebug "Debug mode enabled."
+logDebug "Using config file: ${AIRBACK_CONFIG_FILE}"
+[ "${USE_LOGFILE}" -eq 0 ] && logDebug "Use logfile disabled."
+[ "${RUN_AS_DAEMON_OVERRIDE}" -eq 1 ] && logDebug "Run as daemon override enabled."
 
-if [ "$ACTION" = "CREATE_CONFIGFILE" ];then
-	createDefaultConfigFile
-	setVariablesInConfigFileFromUserInput || {
-		logInfo "Error: check config file manually: ${AIRBACK_CONFIG_FILE}" 
-		exit
-	}
-	echo "Configuration file created: ${AIRBACK_CONFIG_FILE}"
-	exit 0
-fi
-
-if [ "$ACTION" = "TAIL_LOGFILE" ];then
-	if [ -f "${LOGFILE}" ];then
-		tail -f "$LOGFILE"
+case "${ACTION}" in
+	SHOW_USAGE)
+		showUsage
 		exit 0
-	else
-		logInfo "Logfile \"${LOGFILE}\" not found."
-		exit 1
-	fi
-fi
-
+		;;
+	SHOW_VERSION)
+		showVersionInfo
+		exit 0
+		;;
+	SHOW_CONFIG)
+		showConfigFile
+		echo
+		exit 0
+		;;
+	KILL_MOUNT)
+		if [ ! -r "${AIRBACK_CONFIG_FILE}" ]; then
+			logInfo "Error: config file not found: ${AIRBACK_CONFIG_FILE}"
+			exit 1
+		fi
+		# shellcheck source=/dev/null
+		. "${AIRBACK_CONFIG_FILE}"
+		kill_hanging_mount
+		echo
+		exit 0
+		;;
+	SET_VARIABLE_IN_CONFIG)
+		echo
+		logDebug "Set variable in config file"
+		if [ -z "${VAR_NAME}" ] || [ -z "${VAR_VALUE}" ]; then
+			echo "Error: Variable name or value missing."
+			echo
+			echo "Try -h for help."
+			echo
+			exit 1
+		fi
+		if ! setVariableInConfigFile "${VAR_NAME}" "${VAR_VALUE}"; then
+			echo "Error setting ${VAR_NAME} to ${VAR_VALUE}."
+			echo
+			exit 1
+		fi
+		echo "Variable ${VAR_NAME} set to ${VAR_VALUE}"
+		echo
+		exit 0
+		;;
+	CREATE_CONFIGFILE)
+		createDefaultConfigFile
+		setVariablesInConfigFileFromUserInput || {
+			logInfo "Error: check config file manually: ${AIRBACK_CONFIG_FILE}"
+			exit 1
+		}
+		echo "Configuration file created: ${AIRBACK_CONFIG_FILE}"
+		exit 0
+		;;
+	TAIL_LOGFILE)
+		if [ -f "${LOGFILE}" ]; then
+			tail -f "${LOGFILE}"
+			exit 0
+		else
+			logInfo "Logfile \"${LOGFILE}\" not found."
+			exit 1
+		fi
+		;;
+esac
 
 #
 # Check dependencies
 #
 checkDependencies || {
-	logInfo "Missing dependecies. Please install the missing commands and restart."
+	logInfo "Missing dependencies. Please install the missing commands and restart."
 	exit 1
 }
 
 #
 # Check and source config file
 #
-[ -r ${AIRBACK_CONFIG_FILE} ] || {
+[ -r "${AIRBACK_CONFIG_FILE}" ] || {
 	logInfo "Error config file not found: ${AIRBACK_CONFIG_FILE}"
 	createDefaultConfigFile
 	setVariablesInConfigFileFromUserInput || {
-		logInfo "Error: check config file manually: ${AIRBACK_CONFIG_FILE}" 
-		exit
+		logInfo "Error: check config file manually: ${AIRBACK_CONFIG_FILE}"
+		exit 1
 	}
 }
 
-# Load config file
-. ${AIRBACK_CONFIG_FILE}
+# shellcheck source=/dev/null
+. "${AIRBACK_CONFIG_FILE}"
 
 #
 # Check if daemon mode override flag is on
 #
-[ "${RUN_AS_DAEMON_OVERRIDE}" -eq 1 ] && {
+if [ "${RUN_AS_DAEMON_OVERRIDE}" -eq 1 ]; then
 	logDebug "Run as daemon override mode requested on command line."
 	RUN_AS_DAEMON=1
-}
+fi
 
 #
 # Check paths
@@ -674,28 +635,26 @@ checkLocalBackupTargetBaseDir
 #
 logInfo "Starting airback..."
 logInfo "Exit with STRG-C"
-while true;do
-	checkForRunningPortServer "$MOBILE_HOST" "$MOBILE_PORT"
+while true; do
+	checkForRunningPortServer "${MOBILE_HOST}" "${MOBILE_PORT}"
 	RET_VAL=$?
-	while [ $RET_VAL -ne 0 ];do
+	while [ "${RET_VAL}" -ne 0 ]; do
 		logDebug "Host not found, sleeping ${SEARCH_MOBILE_INTERVAL_SEC} seconds..."
-		sleep ${SEARCH_MOBILE_INTERVAL_SEC}
-		checkForRunningPortServer "$MOBILE_HOST" "$MOBILE_PORT"
+		sleep "${SEARCH_MOBILE_INTERVAL_SEC}"
+		checkForRunningPortServer "${MOBILE_HOST}" "${MOBILE_PORT}"
 		RET_VAL=$?
 	done
 	logDebug "Server found. Starting backup..."
 	logInfo "Mobile found. Backing up data..."
 	doBackup && logInfo "Backup successful"
 	logDebug "Backup done. Sleeping..."
-	[ "$RUN_AS_DAEMON" -eq 0 ] && {
+	if [ "${RUN_AS_DAEMON}" -eq 0 ]; then
 		logDebug "Not running in daemon mode. Exiting."
 		exit 0
-	}	
+	fi
 	logDebug "Sleeping ${BACKUP_INTERVAL_SEC} seconds before next backup."
-	sleep ${BACKUP_INTERVAL_SEC}
+	sleep "${BACKUP_INTERVAL_SEC}"
 done
 logInfo "Exiting airback."
 
 exit 0
-
-
