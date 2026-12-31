@@ -1,41 +1,132 @@
 # airback
 
-Written by
-	Jens Heine <binbash@gmx.net>
-	Dennis Brossat <dennis.brossat@email.de>
-	Benjamin Heine <benjaminheine@gmx.net>
+Back up folders from an Android device over Wi-Fi using `sshfs`, `rsync`, and `nmap`.
 
-Do you want to backup the pictures and videos from your android mobile to your linux server (or any windows system with ssh)?
-Use airback and it will start backing up your data when your mobile appears in your wifi network.
+Originally created by Jens Heine (`<binbash@gmx.net>`), Dennis Brossat (`<dennis.brossat@email.de>`), and Benjamin Heine (`<benjaminheine@gmx.net>`). Script version: `20260128`.
 
+## Features
 
-## HOWTO
+- Polls your local network for an Android device exposing SSH (default port `8022` via Termux)
+- Mounts the device's shared storage (`storage`) over `sshfs` with `StrictHostKeyChecking=accept-new`
+- Syncs selected folders incrementally using low-priority `rsync` (`nice -n 20`) while skipping `.thumbnails`, `.trash`, and `.trashed-*`
+- Unmounts cleanly via `fusermount -z -u` after each run and on `SIGINT` (`Ctrl+C`)
+- Supports multiple mobile devices via separate config (`-u`) and log (`-l`) files
+- Includes a cleanup flag (`-k`) to terminate hanging `sshfs` processes for the configured mountpoint and lazy-unmount it
 
-### Dependencies
+## Requirements
 
-First install this tools on your client system (PC):
- - nmap
- - fusermount
- - sshfs
- - nice
+### Client (Linux PC)
 
+Install the required CLI tools checked by `airback.sh`:
 
-Then install a ssh server on your mobile. I recommend using [termux](https://play.google.com/store/apps/details?id=com.termux&hl=de) .
-To install and grant access to the android filesystem you can follow these steps:
+- `rsync`
+- `nice` (GNU coreutils)
+- `nmap`
+- `fusermount` (FUSE)
+- `sshfs`
+- `mountpoint` (`util-linux`)
 
-- install termux on the mobile an start a session
-- Update termux: "pkg upgrade"
-- Install ssh: "pkg install openssh"
-- Grant filesystem access to termux: "termux-setup-storage"
-- Connect from your PC to the mobile with ssh 
-- If you do not want to type the password everytime, I recommend to enable ssh key authentication (i.e. ssh-copy-id)
+On Debian/Ubuntu:
 
-Download airback and copy it to a folder in your path.
-Run airback:
+```bash
+sudo apt-get install rsync coreutils nmap fuse sshfs mount
+```
 
-"airback -h" for help
-or
-"airback" to run it. A config file will be created.
+### Android Device (Termux)
 
-Please send feedback
-Good luck, Jens
+1. Install Termux on your Android device and open a session.
+2. Update packages:
+   ```bash
+   pkg upgrade
+   ```
+3. Install OpenSSH:
+   ```bash
+   pkg install openssh
+   ```
+4. Set a password:
+   ```bash
+   passwd
+   ```
+5. Grant access to Android shared storage (creates `~/storage`):
+   ```bash
+   termux-setup-storage
+   ```
+6. Start the SSH server (`sshd`, listens on port `8022` by default) and copy your SSH public key from the PC so unattended backups do not prompt for a password:
+   ```bash
+   ssh-copy-id -p 8022 <MOBILE_IP>
+   ```
+
+## Installation
+
+Place `airback.sh` in a directory on your `PATH` (or run it directly) and make sure it is executable:
+
+```bash
+mkdir -p ~/airback
+chmod +x airback.sh
+cp airback.conf ~/airback/airback.conf
+```
+
+If `~/airback/airback.conf` does not exist when you run `airback.sh`, the script creates it with default values and launches the interactive setup prompt.
+
+## Configuration (`airback.conf`)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `LOCAL_MOBILE_MOUNTPOINT_BASE` | `"${AIRBACK_ROOT_DIR}/mnt"` | Local directory where the device's `storage` folder is mounted |
+| `LOCAL_BACKUP_TARGET_BASE_DIR` | `"${AIRBACK_ROOT_DIR}/backup"` | Local destination directory for synced files |
+| `MOBILE_HOST` | `"192.168.1.21"` | IP address or hostname of the Android device |
+| `MOBILE_PORT` | `"8022"` | SSH port on the Android device |
+| `MOBILE_FOLDERS_TO_BACKUP` | `"dcim/Camera dcim/Screenshots pictures movies music"` | Space-separated folders relative to `storage` to sync |
+| `RUN_AS_DAEMON` | `"1"` | `1` to keep polling and backing up periodically; `0` to run once and exit |
+| `SEARCH_MOBILE_INTERVAL_SEC` | `"5"` | Seconds between `nmap` reachability checks while offline |
+| `BACKUP_INTERVAL_SEC` | `"600"` | Seconds to wait after a backup cycle before the next run |
+| `SLEEP_TIME_TO_WAIT_FOR_MOBILE_FLUSH` | `"1"` | Seconds to pause before unmounting after `rsync` completes |
+
+`AIRBACK_ROOT_DIR` defaults to `$HOME/airback`, and the default logfile is `$HOME/airback/airback.log`.
+
+## CLI Options
+
+| Option | Description |
+| --- | --- |
+| `-c` | Show the active configuration file |
+| `-C` | Create/update the configuration file interactively |
+| `-d` | Enable debug logging and verbose output (`-v`) |
+| `-D` | Run in daemon mode even if `RUN_AS_DAEMON="0"` in the config file |
+| `-h` | Show usage information |
+| `-k` | Kill hanging `sshfs` process(es) matching `LOCAL_MOBILE_MOUNTPOINT_BASE` and lazy-unmount |
+| `-l LOGFILE` | Write logs to a custom logfile |
+| `-n` | Disable logfile output (stdout only) |
+| `-S VARIABLE` | Config variable name to update (use together with `-V`) |
+| `-t` | Follow the active logfile (`tail -f`) |
+| `-u CONFIGFILE` | Use a custom configuration file |
+| `-V VALUE` | New value for the variable specified with `-S` |
+| `-v` | Show script version |
+
+## Common Usage Examples
+
+```bash
+# Show help
+./airback.sh -h
+
+# Print the active config file
+./airback.sh -c
+
+# Configure interactively
+./airback.sh -C
+
+# Run in verbose debug mode
+./airback.sh -d
+
+# Change the backup interval to 30 seconds
+./airback.sh -S BACKUP_INTERVAL_SEC -V 30
+
+# Clean up a hanging sshfs mount
+./airback.sh -k
+
+# Follow the logfile
+./airback.sh -t
+
+# Configure and run separate instances for multiple devices
+./airback.sh -u ~/airback/airback2.conf -l ~/airback/airback2.log -C
+./airback.sh -u ~/airback/airback2.conf -l ~/airback/airback2.log
+```
