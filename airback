@@ -14,108 +14,54 @@
 #
 # VARIABLES
 #
-VERSION="20260128"
+VERSION="20270102"
 AIRBACK_ROOT_DIR="$HOME/airback"
 AIRBACK_CONFIG_FILE="${AIRBACK_ROOT_DIR}/airback.conf"
 DEBUG="0"
 LOGFILE="${AIRBACK_ROOT_DIR}/airback.log"
 USE_LOGFILE="1"
 RUN_AS_DAEMON_OVERRIDE="0"
+RUN_ONCE_OVERRIDE="0"
 REMOTE_IS_ALREADY_MOUNTED="0"
 VERBOSITY=""
 RSYNC_CMD=(nice -n 20 rsync -rultR --chmod=774 --exclude=.thumbnails --exclude=.trash '--exclude=.trashed-*')
 NMAP_CMD=(nice -n 20 nmap)
 USAGE_INFO_TEXT="
+airback - back up Android shared storage over Wi-Fi
 
-    airback by Jens Heine <binbash@gmx.net> 2020
-           and Dennis Brossat <dennis.brossat@email.de>
-           and Benjamin Heine <benjaminheine@gmx.net>
+Usage: airback [OPTIONS]
 
-USAGE
+Run modes:
+  -o                  Back up once when the mobile is found, then exit
+  -D                  Keep running even if RUN_AS_DAEMON=0 in the config
+                      (-o takes precedence if both are specified)
 
-    airback [OPTIONS]
+Configuration:
+  -c                  Print the active configuration file
+  -C                  Create or update the configuration interactively
+  -S VARIABLE         Select a config variable to update (use with -V)
+  -V VALUE            Set the selected variable to VALUE in the active config
+  -u CONFIGFILE       Use CONFIGFILE instead of ~/airback/airback.conf
 
-OPTIONS
-    -c              : Show config file
-    -C              : Create new config file with user input
-    -d              : Show debug infos, be verbose
-    -D              : Run as daemon even if deactivated in config file
-    -h              : Show usage information
-    -k              : Kill hanging sshfs and force umount of mountpoint
-    -l [LOGFILE]    : Use LOGFILE as logfile (to use with multiple mobiles)
-    -n              : Do not use logfile
-    -S [VARIABLE]   : Set VARIABLE in config file (use together with -V)
-    -t              : Tail airback logfile
-    -u [CONFIGFILE] : Use CONFIGFILE as airback configuration. Use this option
-                      to run airback with multiple mobiles.
-    -V [VALUE]      : Set VALUE for variable in config file (use together
-                      with -S)
-    -v              : Show program version
+Logging and diagnostics:
+  -d                  Enable debug messages and verbose rsync/sshfs output
+  -l LOGFILE          Write to LOGFILE instead of ~/airback/airback.log
+  -n                  Do not write to a logfile; print output to the terminal
+  -T                  Print the current logfile and exit
+  -t                  Follow the logfile as it grows
+  -k                  Kill sshfs processes for the configured mountpoint and
+                      lazily unmount it
+  -h                  Show this help and exit
+  -v                  Show the program version and exit
 
-EXAMPLES
+Examples:
+  airback -o
+  airback -u ~/airback/phone.conf -l ~/airback/phone.log -o
+  airback -S BACKUP_INTERVAL_SEC -V 30
+  airback -T -l ~/airback/phone.log
+  airback -t -l ~/airback/phone.log
 
-1) Show help and usage info:
-~$ airback -h
-
-2) Show config file:
-~$ airback -c
-
-3) Configure airback:
-~$ airback -C
-
-4) Start airback in debug/verbose mode:
-~$ airback -d
-
-5) Set mobile backup interval to 30 sec:
-~$ airback -S BACKUP_INTERVAL_SEC -V 30
-
-6) Create a new configfile for another mobile:
-~$ airback -u ~/airback/airback2.conf -l ~/airback/airback2.log -C
-
-7) Run airback with a custom config- and logfile.
-   Use one instance of airback for each of your mobiles:
-~$ airback -u ~/airback/airback_mobile2.conf -l ~/airback/airback_mobile2.log
-~$ airback -u ~/airback/airback_mobile3.conf -l ~/airback/airback_mobile3.log
-
-PREREQUISITES
-
-To enable ssh access to your android handy from another device you have
-to follow these steps:
-
-Dependencies
-
-First install these tools on your client system (PC):
-
-    rsync
-    nmap
-    fusermount
-    sshfs
-    nice
-
-Then install a ssh server on your mobile. I recommend using termux.
-To install and grant access to the android filesystem follow these steps:
-
-    Install termux on the mobile and start a session.
-
-    Update termux:
-    ~ $ pkg upgrade
-
-    Install ssh:
-    ~ $ pkg install openssh
-
-    And set a password:
-    ~ $ passwd
-
-    Grant filesystem access to termux:
-    ~ $ termux-setup-storage
-
-    Connect from your PC to the mobile with ssh.
-    If you do not want to type the password everytime, I recommend to enable
-    ssh key authentication (i.e. ssh-copy-id)
-
-Please send feedback Good luck, Jens
-
-
+The mobile must be reachable over SSH. See the README for setup and dependencies.
 "
 DEFAULT_CONFIG_FILE='#
 # airback.conf
@@ -159,14 +105,16 @@ function writeLogStream() {
 }
 
 function cleanUpAndExit() {
+	local signal_name="${1:-SIGINT}"
 	echo
-	logInfo "STRG-C detected. Cleaning up..."
+	logInfo "${signal_name} detected. Cleaning up..."
 	unmountMobile
 	logInfo "Exiting."
 	exit 0
 }
 
-trap cleanUpAndExit SIGINT
+trap 'cleanUpAndExit SIGINT' SIGINT
+trap 'cleanUpAndExit SIGTERM' SIGTERM
 
 function logInfo() {
 	echo "INFO  - $(date "+%Y%m%d %H:%M:%S") : ${1}" | writeLogStream
@@ -238,12 +186,17 @@ function mountMobile() {
 			-o ServerAliveInterval=10
 			-o reconnect
 			-o StrictHostKeyChecking=accept-new)
+		local sshfs_args=()
 		if [ -n "${VERBOSITY}" ]; then
-			sshfs "${VERBOSITY}" "${sshfs_opts[@]}" 2>&1 | writeLogStream
-		else
-			sshfs "${sshfs_opts[@]}" 2>&1 | writeLogStream
+			sshfs_args+=("${VERBOSITY}")
 		fi
-		local ret_val="${PIPESTATUS[0]}"
+		# sshfs daemonizes; avoid a pipe whose writer may stay open in the child.
+		if [ "${USE_LOGFILE}" -eq 1 ]; then
+			sshfs "${sshfs_args[@]}" "${sshfs_opts[@]}" >> "${LOGFILE}" 2>&1
+		else
+			sshfs "${sshfs_args[@]}" "${sshfs_opts[@]}"
+		fi
+		local ret_val=$?
 		if [ "${ret_val}" -ne 0 ]; then
 			logDebug "Mobile could not be mounted."
 			return 1
@@ -363,6 +316,40 @@ function checkDependencies() {
 	return 1
 }
 
+function validateConfig() {
+	local errors=0
+
+	if [ -z "${MOBILE_HOST:-}" ]; then
+		logInfo "Error: MOBILE_HOST is missing."
+		errors=$((errors + 1))
+	fi
+	if [[ ! "${MOBILE_PORT:-}" =~ ^[0-9]{1,5}$ ]] ||
+		(( 10#${MOBILE_PORT:-0} < 1 || 10#${MOBILE_PORT:-0} > 65535 )); then
+		logInfo "Error: MOBILE_PORT must be a number between 1 and 65535."
+		errors=$((errors + 1))
+	fi
+	if [[ ! "${SEARCH_MOBILE_INTERVAL_SEC:-}" =~ ^[0-9]{1,9}$ ]] ||
+		(( 10#${SEARCH_MOBILE_INTERVAL_SEC:-0} < 1 )); then
+		logInfo "Error: SEARCH_MOBILE_INTERVAL_SEC must be a positive number."
+		errors=$((errors + 1))
+	fi
+	if [[ ! "${BACKUP_INTERVAL_SEC:-}" =~ ^[0-9]{1,9}$ ]] ||
+		(( 10#${BACKUP_INTERVAL_SEC:-0} < 1 )); then
+		logInfo "Error: BACKUP_INTERVAL_SEC must be a positive number."
+		errors=$((errors + 1))
+	fi
+	if [[ ! "${SLEEP_TIME_TO_WAIT_FOR_MOBILE_FLUSH:-}" =~ ^[0-9]{1,9}$ ]]; then
+		logInfo "Error: SLEEP_TIME_TO_WAIT_FOR_MOBILE_FLUSH must be a non-negative integer."
+		errors=$((errors + 1))
+	fi
+	if [[ ! "${RUN_AS_DAEMON:-}" =~ ^[01]$ ]]; then
+		logInfo "Error: RUN_AS_DAEMON must be 0 or 1."
+		errors=$((errors + 1))
+	fi
+
+	[ "${errors}" -eq 0 ]
+}
+
 function showUsage() {
 	printf '%s\n' "${USAGE_INFO_TEXT}"
 }
@@ -392,6 +379,10 @@ function setVariableInConfigFile() {
 		logDebug "Error: Variable name missing."
 		return 1
 	}
+	if [[ ! "${var_name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+		logInfo "Error: Invalid config variable name."
+		return 1
+	fi
 	[ -n "${var_value}" ] || {
 		logDebug "Error: Value for variable missing."
 		return 0
@@ -404,16 +395,41 @@ function setVariableInConfigFile() {
 	logDebug "Variable : ${var_name}"
 	logDebug "Value    : ${var_value}"
 
-	local escaped_value="${var_value//\\/\\\\}"
-	escaped_value="${escaped_value//&/\\&}"
-	escaped_value="${escaped_value//|/\\|}"
-
-	if sed -i "s|^${var_name}=.*|${var_name}=\"${escaped_value}\"|" "${AIRBACK_CONFIG_FILE}" 2>&1 | writeLogStream; then
-		if [ "${PIPESTATUS[0]}" -eq 0 ]; then
-			logDebug "Variable ${var_name} set to ${var_value} in configfile ${AIRBACK_CONFIG_FILE}."
-			return 0
-		fi
+	if [[ "${var_value}" == *$'\n'* || "${var_value}" == *$'\r'* ]]; then
+		logInfo "Error: Config values must not contain newlines."
+		return 1
 	fi
+
+	local tmp_file quoted_value line
+	tmp_file="$(mktemp "${AIRBACK_CONFIG_FILE}.tmp.XXXXXX")" || {
+		logInfo "Error creating temporary config file."
+		return 1
+	}
+	printf -v quoted_value '%q' "${var_value}"
+	local found=0
+	while IFS= read -r line || [ -n "${line}" ]; do
+		if [[ "${line}" == "${var_name}="* ]]; then
+			printf '%s=%s\n' "${var_name}" "${quoted_value}" >> "${tmp_file}" || {
+				rm -f "${tmp_file}"
+				logInfo "Error writing temporary config file."
+				return 1
+			}
+			found=1
+		else
+			printf '%s\n' "${line}" >> "${tmp_file}" || {
+				rm -f "${tmp_file}"
+				logInfo "Error writing temporary config file."
+				return 1
+			}
+		fi
+	done < "${AIRBACK_CONFIG_FILE}"
+	if [ "${found}" -eq 1 ] &&
+		chmod --reference="${AIRBACK_CONFIG_FILE}" "${tmp_file}" 2>/dev/null &&
+		mv -f "${tmp_file}" "${AIRBACK_CONFIG_FILE}"; then
+		logDebug "Variable ${var_name} set in configfile ${AIRBACK_CONFIG_FILE}."
+		return 0
+	fi
+	rm -f "${tmp_file}"
 	logInfo "Error setting variable ${var_name} to ${var_value} in configfile ${AIRBACK_CONFIG_FILE}."
 	return 1
 }
@@ -487,7 +503,7 @@ function kill_hanging_mount() {
 ###################################################################################################
 
 ACTION=""
-while getopts "kl:u:cCdDhnqS:tvV:" options; do
+while getopts "kl:u:cCdDhnoqS:TtvV:" options; do
 	case "${options}" in
 		l) LOGFILE="${OPTARG}"
 		   ;;
@@ -508,8 +524,12 @@ while getopts "kl:u:cCdDhnqS:tvV:" options; do
 		   ;;
 		n) USE_LOGFILE=0
 		   ;;
+		o) RUN_ONCE_OVERRIDE=1
+		   ;;
 		S) ACTION="SET_VARIABLE_IN_CONFIG"
 		   VAR_NAME="${OPTARG}"
+		   ;;
+		T) ACTION="SHOW_LOGFILE"
 		   ;;
 		t) ACTION="TAIL_LOGFILE"
 		   ;;
@@ -528,6 +548,7 @@ logDebug "Debug mode enabled."
 logDebug "Using config file: ${AIRBACK_CONFIG_FILE}"
 [ "${USE_LOGFILE}" -eq 0 ] && logDebug "Use logfile disabled."
 [ "${RUN_AS_DAEMON_OVERRIDE}" -eq 1 ] && logDebug "Run as daemon override enabled."
+[ "${RUN_ONCE_OVERRIDE}" -eq 1 ] && logDebug "Run-once override enabled."
 
 case "${ACTION}" in
 	SHOW_USAGE)
@@ -591,6 +612,15 @@ case "${ACTION}" in
 			exit 1
 		fi
 		;;
+	SHOW_LOGFILE)
+		if [ -f "${LOGFILE}" ]; then
+			cat "${LOGFILE}"
+			exit 0
+		else
+			logInfo "Logfile \"${LOGFILE}\" not found."
+			exit 1
+		fi
+		;;
 esac
 
 #
@@ -616,10 +646,18 @@ checkDependencies || {
 # shellcheck source=/dev/null
 . "${AIRBACK_CONFIG_FILE}"
 
+validateConfig || {
+	logInfo "Error: invalid configuration in ${AIRBACK_CONFIG_FILE}"
+	exit 1
+}
+
 #
 # Check if daemon mode override flag is on
 #
-if [ "${RUN_AS_DAEMON_OVERRIDE}" -eq 1 ]; then
+if [ "${RUN_ONCE_OVERRIDE}" -eq 1 ]; then
+	logDebug "Run once override mode requested on command line."
+	RUN_AS_DAEMON=0
+elif [ "${RUN_AS_DAEMON_OVERRIDE}" -eq 1 ]; then
 	logDebug "Run as daemon override mode requested on command line."
 	RUN_AS_DAEMON=1
 fi

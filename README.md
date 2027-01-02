@@ -2,7 +2,7 @@
 
 Back up folders from an Android device over Wi-Fi using `sshfs`, `rsync`, and `nmap`.
 
-Originally created by Jens Heine (`<binbash@gmx.net>`), Dennis Brossat (`<dennis.brossat@email.de>`), and Benjamin Heine (`<benjaminheine@gmx.net>`). Script version: `20260128`.
+Originally created by Jens Heine (`<binbash@gmx.net>`), Dennis Brossat (`<dennis.brossat@email.de>`), and Benjamin Heine (`<benjaminheine@gmx.net>`). Script version: `20270102`.
 
 ## Features
 
@@ -10,6 +10,7 @@ Originally created by Jens Heine (`<binbash@gmx.net>`), Dennis Brossat (`<dennis
 - Mounts the device's shared storage (`storage`) over `sshfs` with `StrictHostKeyChecking=accept-new`
 - Syncs selected folders incrementally using low-priority `rsync` (`nice -n 20`) while skipping `.thumbnails`, `.trash`, and `.trashed-*`
 - Unmounts cleanly via `fusermount -z -u` after each run and on `SIGINT` (`Ctrl+C`)
+- Validates configuration values before starting and cleans up the mount on `SIGTERM`
 - Supports multiple mobile devices via separate config (`-u`) and log (`-l`) files
 - Includes a cleanup flag (`-k`) to terminate hanging `sshfs` processes for the configured mountpoint and lazy-unmount it
 
@@ -96,7 +97,9 @@ If `~/airback/airback.conf` does not exist when you run `airback.sh`, the script
 | `-k` | Kill hanging `sshfs` process(es) matching `LOCAL_MOBILE_MOUNTPOINT_BASE` and lazy-unmount |
 | `-l LOGFILE` | Write logs to a custom logfile |
 | `-n` | Disable logfile output (stdout only) |
+| `-o` | Run one backup when the mobile is found, then exit; overrides daemon mode |
 | `-S VARIABLE` | Config variable name to update (use together with `-V`) |
+| `-T` | Print the current logfile and exit |
 | `-t` | Follow the active logfile (`tail -f`) |
 | `-u CONFIGFILE` | Use a custom configuration file |
 | `-V VALUE` | New value for the variable specified with `-S` |
@@ -117,6 +120,9 @@ If `~/airback/airback.conf` does not exist when you run `airback.sh`, the script
 # Run in verbose debug mode
 ./airback.sh -d
 
+# Run one backup when the mobile is found, then exit
+./airback.sh -o
+
 # Change the backup interval to 30 seconds
 ./airback.sh -S BACKUP_INTERVAL_SEC -V 30
 
@@ -125,6 +131,9 @@ If `~/airback/airback.conf` does not exist when you run `airback.sh`, the script
 
 # Follow the logfile
 ./airback.sh -t
+
+# Show the current logfile and exit
+./airback.sh -T
 
 # Configure and run separate instances for multiple devices
 ./airback.sh -u ~/airback/airback2.conf -l ~/airback/airback2.log -C
